@@ -1,0 +1,937 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CAVER — ベーマガ再現 (FM-7, 1990年1月号)</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:#101018; color:#eee; font-family: system-ui, sans-serif; display:flex; flex-direction:column; align-items:center; }
+  h1 { font-size:15px; margin:10px 0 2px; font-weight:600; }
+  .sub { font-size:11px; color:#99a; margin-bottom:8px; text-align:center; padding:0 8px; }
+  #wrap { width:min(97vw, 640px); }
+  canvas { width:100%; height:auto; display:block; background:#000; border-radius:6px; touch-action:none; image-rendering:pixelated; }
+  .dpad { display:grid; grid-template-columns:64px 64px 64px; grid-template-rows:54px 54px 54px; gap:4px; justify-content:center; margin:10px 0 2px; }
+  .dpad button { font-size:20px; border-radius:8px; border:1px solid #445; background:#223; color:#eee; cursor:pointer; }
+  .dpad button:active { background:#446; }
+  .row { display:flex; flex-wrap:wrap; gap:8px; justify-content:center; align-items:center; margin:8px 0; font-size:13px; }
+  .row button { font-size:14px; padding:10px 16px; border-radius:8px; border:1px solid #445; background:#234; color:#eee; cursor:pointer; }
+  .row button:disabled { opacity:.35; cursor:default; }
+  label { display:flex; gap:4px; align-items:center; cursor:pointer; }
+  button { user-select:none; -webkit-user-select:none; touch-action:manipulation; -webkit-tap-highlight-color:transparent; }
+  .note { font-size:11px; color:#889; max-width:640px; padding:4px 10px 16px; line-height:1.6; }
+</style>
+</head>
+<body>
+<h1>CAVER（ケイバー）</h1>
+<div class="sub">マイコンBASICマガジン 1990年1月号 p.107-108 / FM-7・77 (F-BASIC V3.0) / 川北誠<br>宝取り追いかけゲーム — 全10面（10面クリアで1面に戻ります）</div>
+<div id="wrap">
+  <canvas id="cv" width="640" height="560"></canvas>
+  <div class="dpad">
+    <span></span><button id="btnUp" title="8キー: 上（はしご）">▲</button><span></span>
+    <button id="btnLeft" title="4キー: 左">◀</button><span></span><button id="btnRight" title="6キー: 右">▶</button>
+    <span></span><button id="btnDown" title="2キー: 下">▼</button><span></span>
+  </div>
+  <div class="row">
+    <button id="startBtn">S スタート</button>
+    <button id="continueBtn">C コンティニュー</button>
+    <button id="saveBtn" style="display:none">つづきから</button>
+  </div>
+  <div class="row">
+    <button id="giveupBtn" title="Gキー">G ギブアップ</button>
+    <button id="pauseBtn" title="Pキー">P ポーズ</button>
+  </div>
+  <div class="row">
+    <label><input type="checkbox" id="bgmTgl" checked> BGM</label>
+    <label><input type="checkbox" id="seTgl" checked> SE</label>
+    <label><input type="checkbox" id="fixTgl"> バグ修正</label>
+  </div>
+  <div class="note">
+    遊び方: 2/4/6/8キー（矢印・WASD・画面ボタン）で移動し、宝を全部取ったら右はしで6キー（右）を押すとクリアです。
+    HPは初期10。敵に当たると3減り、岩を1回押すと1減ります。泉（水色）の上に来ると10に回復します。
+    岩を敵の上に落とすと敵は死にます（+30点）。宝の上に落とすとゲームオーバー。岩を泉へ落とすと穴があきます（利用しないとクリアできない面もあります）。
+    岩は一度に二つ以上押せず、岩の向こうに宝・はしご・コウモリがあるときや、岩の上に宝・岩があるときは押せません。
+    ミイラは岩をすり抜けてきます。得点は宝10点・敵撃破30点・クリア50点。Gキーでギブアップ、Pキーでポーズ（何かキーで再開）。
+    タイトル画面でCキーを押すとコンティニュー（面数は自動セーブされます）。タイトル画面をタップするとタイトルの下降アルペジオが鳴ります。
+    原作に常時ループBGMはなく、音はすべて原作PLAY文のMMLです。「バグ修正」ONで地面DATAの推定誤植（1180行 40CC→4CCC）を直します（既定OFF＝印字どおり）。
+  </div>
+</div>
+
+<script id="game-logic">
+"use strict";
+/* =====================================================================
+   CAVER core logic (DOM-free) — FM-7 F-BASIC listing lines 0-1550.
+   Board M(x,y): x=0..21, y=0..10; interior x=1..20, y=1..9, border=5
+   (line 880). Cell values: 0 empty, 1 treasure, 2 ladder, 3 rock,
+   4 spring, 5 ground; 6/7 in stage data are bat/mummy starts and
+   become 0 after placement (lines 910-930).
+   Main loop (line 180): player -> mummy -> player -> bat, repeated.
+   step() advances exactly one phase; inputs queue and are consumed
+   only in a player phase (the original reads INKEY$ only there).
+   ===================================================================== */
+const CAVER_DATA = {"title":"CAVER","source":"マイコンBASICマガジン 1990年1月号 p.107-108, FM-7/77 (F-BASIC V3.0), 川北誠","cell_values":{"0":"empty","1":"treasure","2":"ladder","3":"rock","4":"spring","5":"ground","6":"bat","7":"mummy"},"sprites":{"TR":[[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],[0,0,0,0,0,0,6,6,0,0,6,6,6,6,6,5,5,6,6,6,5,5,6,6,6,6,0,0,0,0,0,0],[0,0,0,0,6,6,5,5,6,6,0,0,6,6,6,6,5,5,6,6,6,6,5,5,6,6,6,6,0,0,0,0],[0,0,0,6,6,6,5,5,6,6,6,0,0,6,6,6,6,5,5,6,6,6,6,5,5,6,6,6,6,0,0,0],[0,0,6,6,6,6,5,5,6,6,6,6,0,0,6,6,6,6,5,5,6,6,6,6,5,5,6,6,6,6,0,0],[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],[0,0,6,6,6,6,5,5,6,6,6,6,0,0,6,6,6,6,5,5,6,6,6,6,5,5,6,6,6,6,0,0],[0,0,6,6,6,6,5,5,6,6,6,6,0,0,6,6,6,6,5,5,6,6,6,6,5,5,6,6,6,6,0,0],[0,0,6,6,6,6,5,5,6,6,6,6,0,0,6,6,6,6,5,5,6,6,6,6,5,5,6,6,6,6,0,0],[0,0,5,5,5,5,5,5,5,5,5,5,0,0,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,0,0],[0,0,6,6,6,6,5,5,6,6,6,6,0,0,6,6,6,6,5,5,6,6,6,6,5,5,6,6,6,6,0,0],[0,0,6,6,6,6,5,5,6,6,6,6,0,0,6,6,6,6,5,5,6,6,6,6,5,5,6,6,6,6,0,0],[0,0,6,6,6,6,5,5,6,6,6,6,0,0,6,6,6,6,5,5,6,6,6,6,5,5,6,6,6,6,0,0],[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]],"LA":[[0,6,6,6,6,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,6,6,6,6,0],[0,6,6,6,6,0,0,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,0,0,6,6,6,6,0],[0,6,6,6,6,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,6,6,6,6,0],[0,6,6,6,6,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,6,6,6,6,0],[0,6,6,6,6,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,6,6,6,6,0],[0,6,6,6,6,0,0,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,0,0,6,6,6,6,0],[0,6,6,6,6,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,6,6,6,6,0],[0,6,6,6,6,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,6,6,6,6,0],[0,6,6,6,6,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,6,6,6,6,0],[0,6,6,6,6,0,0,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,0,0,6,6,6,6,0],[0,6,6,6,6,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,6,6,6,6,0],[0,6,6,6,6,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,6,6,6,6,0],[0,6,6,6,6,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,6,6,6,6,0],[0,6,6,6,6,0,0,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,0,0,6,6,6,6,0],[0,6,6,6,6,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,6,6,6,6,0],[0,6,6,6,6,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,6,6,6,6,0]],"RO":[[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,2,6,2,6,0,0,0,0,0,0,0,0,0,0],[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,6,2,6,2,6,2,0,0,0,0,0,0,0,0],[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,2,6,2,7,7,6,2,6,0,0,0,0,0,0,0,0],[0,0,0,0,0,0,6,2,0,0,0,0,0,0,0,0,6,2,7,7,6,2,6,2,6,2,0,0,0,0,0,0],[0,0,0,0,2,6,2,6,2,6,0,0,0,0,2,6,2,6,7,7,2,6,2,6,2,6,0,0,0,0,0,0],[0,0,6,2,6,2,6,2,6,2,6,2,0,0,6,2,6,2,6,2,6,2,6,2,6,2,6,0,0,0,0,0],[2,6,2,6,7,7,2,6,2,6,2,6,2,6,0,0,2,6,2,6,2,6,2,6,2,6,2,6,0,0,0,0],[6,2,7,7,6,2,6,2,6,2,6,2,6,2,6,2,0,0,6,2,6,2,6,2,6,2,6,2,6,2,0,0],[2,6,7,7,2,6,2,6,2,6,2,6,2,6,2,6,2,6,2,6,2,6,2,6,2,6,2,6,2,6,0,0],[6,2,7,7,6,2,6,2,6,2,6,2,6,2,6,2,6,2,6,2,6,2,6,2,6,2,6,2,6,2,6,2],[2,6,7,7,2,6,2,6,2,6,2,6,2,6,2,6,2,6,2,6,2,6,2,6,2,6,2,6,2,6,2,6],[6,2,6,2,6,2,6,2,6,2,6,2,6,2,6,2,6,2,6,2,6,2,6,2,6,2,6,2,6,2,6,2],[2,6,2,6,2,6,2,6,2,6,2,6,2,6,2,6,2,6,2,6,2,6,2,6,2,6,2,6,2,6,2,6],[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]],"GR":[[0,0,2,2,0,0,2,2,0,0,2,2,0,0,2,2,0,0,2,2,0,0,2,2,0,0,2,2,0,0,2,2],[2,2,0,0,2,2,0,0,2,2,0,0,2,2,0,0,2,2,0,0,2,2,0,0,2,2,0,0,2,2,0,0],[0,0,2,2,0,0,2,2,0,0,2,2,0,0,2,2,0,0,2,2,0,0,2,2,0,0,2,2,0,0,2,2],[2,2,0,0,2,2,0,0,2,2,0,0,2,2,0,0,2,2,0,0,2,2,0,0,2,2,0,0,2,2,0,0],[0,0,2,2,0,0,2,2,0,0,2,2,0,0,2,2,0,0,2,2,0,0,2,2,0,0,2,2,0,0,2,2],[2,2,0,0,2,2,0,0,2,2,0,0,2,2,0,0,2,2,0,0,2,2,0,0,2,2,0,0,2,2,0,0],[0,0,2,2,0,0,2,2,0,0,2,2,0,0,2,2,0,0,2,2,0,0,2,2,0,0,2,2,0,0,2,2],[2,2,0,0,2,2,0,0,2,2,0,0,2,2,0,0,2,2,0,0,2,2,0,0,2,2,0,0,2,2,0,0],[0,0,2,2,0,0,2,2,0,0,2,2,0,0,2,2,0,0,2,2,0,0,2,2,0,0,2,2,0,0,2,2],[2,2,0,0,2,2,0,0,2,2,0,0,2,2,0,0,2,2,0,0,0,0,0,0,2,2,0,0,2,2,0,0],[0,0,2,2,0,0,2,2,0,0,2,2,0,0,2,2,0,0,0,0,0,0,0,0,0,0,2,2,0,0,0,0],[0,0,0,0,2,2,0,0,2,2,0,0,2,2,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],[0,0,0,0,0,0,2,2,0,0,2,2,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],[0,0,0,0,0,0,0,0,2,2,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]],"BA":[[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],[0,0,1,1,0,0,0,0,0,0,1,1,0,0,0,0,0,0,0,0,1,1,0,0,0,0,0,0,1,1,0,0],[1,1,1,1,1,1,0,0,0,0,1,1,1,1,0,0,0,0,1,1,1,1,0,0,0,0,1,1,1,1,1,1],[1,1,1,1,1,1,1,1,0,0,1,1,1,1,1,1,1,1,1,1,1,1,0,0,1,1,1,1,1,1,1,1],[1,1,1,1,1,1,1,1,0,0,1,1,1,6,6,1,1,1,6,6,1,1,0,0,1,1,1,1,1,1,1,1],[1,1,1,1,0,0,1,1,0,0,1,1,1,1,1,1,1,1,1,1,1,1,0,0,1,1,0,0,1,1,1,1],[1,1,0,0,0,0,0,0,0,0,0,0,1,1,7,2,2,2,7,1,0,0,0,0,0,0,0,0,0,0,1,1],[0,0,0,0,0,0,0,0,0,0,0,0,0,0,7,0,0,0,7,0,0,0,0,0,0,0,0,0,0,0,0,0]],"MI":[[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],[0,0,0,0,0,0,0,0,0,0,7,7,7,7,7,7,7,7,7,7,7,7,0,0,0,0,0,0,0,0,0,0],[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],[0,0,0,0,0,0,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,0,0,0,0,0,0],[0,0,0,0,0,0,0,0,0,2,2,2,2,2,0,0,0,0,2,2,2,2,2,0,0,0,0,0,0,0,0,0],[0,0,0,0,0,0,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,0,0,0,0,0,0],[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],[0,0,0,0,0,0,0,0,0,0,7,7,7,7,7,7,7,7,7,7,7,7,0,0,0,0,0,0,0,0,0,0],[0,0,7,7,7,7,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,7,7,7,7,0,0],[0,0,0,0,0,0,0,0,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,0,0,0,0,0,0,0,0],[7,7,7,7,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,7,7,7,7],[0,0,0,0,0,0,0,0,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,0,0,0,0,0,0,0,0],[7,7,7,7,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,7,7,7,7],[0,0,0,0,0,0,0,0,7,7,7,7,7,7,0,0,0,0,7,7,7,7,7,7,0,0,0,0,0,0,0,0],[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],[0,0,0,0,7,7,7,7,7,7,7,7,7,7,0,0,0,0,7,7,7,7,7,7,7,7,7,7,0,0,0,0]],"YO":[[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],[0,0,0,0,0,0,0,0,0,0,0,7,0,7,0,7,0,7,0,7,0,7,0,0,0,0,0,0,0,0,0,0],[0,0,0,0,0,0,0,0,7,0,7,0,7,0,7,0,7,0,7,0,7,0,7,0,0,0,0,0,0,0,0,0],[0,0,0,0,0,0,0,0,0,7,6,7,6,7,6,7,6,7,6,7,6,7,6,7,0,0,0,0,0,0,0,0],[0,0,0,0,0,0,0,0,7,0,7,6,0,0,0,6,7,6,0,0,0,6,7,0,0,0,0,0,0,0,0,0],[0,0,0,0,0,0,0,0,6,7,6,7,6,7,6,7,6,7,6,7,6,7,6,7,0,0,0,0,0,0,0,0],[0,0,0,0,0,0,0,0,0,0,7,6,7,6,7,0,0,0,7,6,7,6,0,0,0,0,0,0,0,0,0,0],[0,0,0,0,0,4,0,4,0,4,0,0,7,7,6,7,7,6,6,6,6,0,0,4,0,4,0,4,0,0,0,0],[0,0,4,0,4,0,4,0,4,0,4,0,4,0,4,0,4,0,4,0,4,0,4,0,4,0,4,0,4,0,4,0],[0,4,0,4,0,4,0,4,0,4,0,4,0,4,0,4,0,4,0,4,0,4,0,4,0,4,0,4,0,4,0,4],[4,0,4,0,4,0,0,0,4,0,4,0,4,0,4,0,4,0,4,0,4,0,4,0,4,0,0,0,4,0,4,0],[6,7,6,7,0,0,0,0,0,4,0,4,0,4,0,4,0,4,0,4,0,4,0,4,0,0,0,0,7,6,7,6],[7,6,0,0,0,0,0,0,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,0,0,0,0,0,0,6,7],[0,0,0,0,0,0,0,0,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,0,0,0,0,0,0,0,0],[0,0,0,0,0,0,0,0,6,6,6,6,6,6,0,0,0,0,6,6,6,6,6,6,0,0,0,0,0,0,0,0],[0,0,0,0,1,1,1,1,1,1,1,1,1,1,0,0,0,0,1,1,1,1,1,1,1,1,1,1,0,0,0,0]]},"stages":[{"stage":1,"strings":["CCCaCMCCCD","umHzuzzzz¥","COCCCICMFW","uzzwHzzzz¥","CaCECCMCCW","uzzzzwzzz¥","CMCCCECCJW","zzzwzzzzz¥","CCCECCCCNW"],"grid":[[0,0,0,0,0,0,3,0,0,0,1,0,0,0,0,0,0,0,0,1],[5,0,4,2,0,5,5,5,5,0,5,5,5,5,5,5,5,5,2,5],[0,0,1,2,0,0,0,0,0,0,0,6,0,0,1,0,0,3,2,0],[5,0,5,5,5,5,5,2,0,5,5,5,5,5,5,5,5,5,2,5],[0,0,3,0,0,0,0,2,0,0,0,0,1,0,0,0,0,0,2,0],[5,0,5,5,5,5,5,5,5,5,5,2,5,5,5,5,5,5,2,5],[0,0,1,0,0,0,0,0,0,0,0,2,0,0,0,0,0,7,2,0],[5,5,5,5,5,5,5,2,5,5,5,5,5,5,5,5,5,5,2,5],[0,0,0,0,0,0,0,2,0,0,0,0,0,0,0,0,1,1,2,0]]},{"stage":2,"strings":["CMCCCCCICC","uzzzzzzz¥z","DCaDCCCCWC","zCzzzwzzzz","DCCFCECCCC","zu¥zpwzzzw","DCWCCEDCJE","zz¥zzzHzzw","CCWCCDDCCE"],"grid":[[0,0,1,0,0,0,0,0,0,0,0,0,0,0,0,6,0,0,0,0],[5,0,5,5,5,5,5,5,5,5,5,5,5,5,5,5,2,5,5,5],[0,1,0,0,3,0,0,1,0,0,0,0,0,0,0,0,2,0,0,0],[5,5,0,0,5,5,5,5,5,5,5,2,5,5,5,5,5,5,5,5],[0,1,0,0,0,0,0,3,0,0,0,2,0,0,0,0,0,0,0,0],[5,5,5,0,2,5,5,5,4,5,5,2,5,5,5,5,5,5,5,2],[0,1,0,0,2,0,0,0,0,0,0,2,0,1,0,0,0,7,0,2],[5,5,5,5,2,5,5,5,5,5,5,5,0,5,5,5,5,5,5,2],[0,0,0,0,2,0,0,0,0,0,0,1,0,1,0,0,0,0,0,2]]},{"stage":3,"strings":["CCCCCaCCCC","zzzzzuCCG¥","CDCCCT¥HWW","zwzzzzuCz¥","CECDCCDbDW","¥wzzzwHzH¥","XECDCECICW","¥¥zzzzzzzz","WWCCCCCCCN"],"grid":[[0,0,0,0,0,0,0,0,0,0,3,0,0,0,0,0,0,0,0,0],[5,5,5,5,5,5,5,5,5,5,5,0,0,0,0,0,0,4,2,5],[0,0,0,1,0,0,0,0,0,0,1,7,2,5,0,5,2,0,2,0],[5,5,5,2,5,5,5,5,5,5,5,5,5,0,0,0,5,5,2,5],[0,0,0,2,0,0,0,1,0,0,0,0,0,1,3,1,0,1,2,0],[2,5,5,2,5,5,5,5,5,5,5,2,0,5,5,5,0,5,2,5],[2,1,0,2,0,0,0,1,0,0,0,2,0,0,0,6,0,0,2,0],[2,5,2,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5],[2,0,2,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1,1]]},{"stage":4,"strings":["CCFCaCCCCC","wzzCzzzzX¥","EDCDCCCC¥u","wHuzCmzzWF","ECJFCDIDwz","wzzzuzzzEP","ECCCCCCC¥¥","zzzzzzzzWu","CCCDCCCCXa"],"grid":[[0,0,0,0,0,3,0,0,3,0,0,0,0,0,0,0,0,0,0,0],[5,2,5,5,5,5,0,0,5,5,5,5,5,5,5,5,2,1,2,5],[0,2,0,1,0,0,0,1,0,0,0,0,0,0,0,0,2,5,5,0],[5,2,0,5,5,0,5,5,0,0,4,2,5,5,5,5,2,0,0,3],[0,2,0,0,0,7,0,3,0,0,0,1,0,6,0,1,5,2,5,5],[5,2,5,5,5,5,5,5,5,0,5,5,5,5,5,5,0,2,1,3],[0,2,0,0,0,0,0,0,0,0,0,0,0,0,0,0,2,5,2,5],[5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,2,0,5,0],[0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,0,2,1,3,0]]},{"stage":5,"strings":["CCCCCFMCCI","zzzzzHzwzw","CDCaFCCECc","aRuzHzzzuw","waCaCCCCCE","czuzzwzWww","wCCCaEMWEE","Ez¥zwHzupw","EMWCECCJCE"],"grid":[[0,0,0,0,0,0,0,0,0,0,0,3,1,0,0,0,0,0,0,6],[5,5,5,5,5,5,5,5,5,5,0,5,5,5,5,2,5,5,5,2],[0,0,0,1,0,0,3,0,0,3,0,0,0,0,0,2,0,0,3,2],[3,0,1,5,5,0,5,5,0,5,5,5,5,5,5,5,5,0,5,2],[5,2,3,0,0,0,3,0,0,0,0,0,0,0,0,0,0,0,0,2],[3,2,5,5,5,0,5,5,5,5,5,2,5,5,2,0,5,2,5,2],[5,2,0,0,0,0,0,0,3,0,0,2,1,0,2,0,0,2,0,2],[0,2,5,5,2,5,5,5,5,2,0,5,5,5,5,0,4,5,5,2],[0,2,1,0,2,0,0,0,0,2,0,0,0,0,0,7,0,0,0,2]]},{"stage":6,"strings":["CCCCDCCMCC","¥zzzzHzzz¥","WMCCCFMCC]","Xzzzzzzzz¥","ZPMMCCJMCW","¥¥yzz¥zzz¥","WWDCCWCCCW","¥zzzzzwzzz","WDCCCMECMC"],"grid":[[0,0,0,0,0,0,0,0,0,1,0,0,0,0,1,0,0,0,0,0],[2,5,5,5,5,5,5,5,5,5,0,5,5,5,5,5,5,5,2,5],[2,0,1,0,0,0,0,0,0,0,0,3,1,0,0,0,0,0,2,6],[2,1,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,2,5],[2,3,1,3,1,0,1,0,0,0,0,0,0,7,1,0,0,0,2,0],[2,5,2,5,5,4,5,5,5,5,2,5,5,5,5,5,5,5,2,5],[2,0,2,0,0,1,0,0,0,0,2,0,0,0,0,0,0,0,2,0],[2,5,5,5,5,5,5,5,5,5,5,5,5,2,5,5,5,5,5,5],[2,0,0,1,0,0,0,0,0,0,1,0,0,2,0,0,1,0,0,0]]},{"stage":7,"strings":["CaCCDCCCCM","zW¥zzzzwEz","DWWMJCPEEI","zWW¥zpzEEz","CWWWCMCEEM","zWW¥zzzwEz","DWWDCCCDEC","zW¥zzzzzwz","CWCCCMCCEM"],"grid":[[0,0,3,0,0,0,0,0,0,1,0,0,0,0,0,0,0,0,1,0],[5,5,2,0,2,5,5,5,5,5,5,5,5,5,5,2,0,2,5,5],[0,1,2,0,2,0,1,0,0,7,0,0,1,3,0,2,0,2,0,6],[5,5,2,0,2,0,2,5,5,5,4,5,5,5,0,2,0,2,5,5],[0,0,2,0,2,0,2,0,0,0,1,0,0,0,0,2,0,2,1,0],[5,5,2,0,2,0,2,5,5,5,5,5,5,5,5,2,0,2,5,5],[0,1,2,0,2,0,0,1,0,0,0,0,0,0,0,1,0,2,0,0],[5,5,2,0,2,5,5,5,5,5,5,5,5,5,5,5,5,2,5,5],[0,0,2,0,0,0,0,0,0,0,1,0,0,0,0,0,0,2,1,0]]},{"stage":8,"strings":["CDCYYYYFJC","zz¥ZCCaHz¥","CMWZFHwCMW","zwzZFCEOu¥","DEDzzHpzCW","z¥zMCCCMC¥","CWCzuCzzzZ","wzwIHzCMC¥","ECEDCCEdWW"],"grid":[[0,0,0,1,0,0,2,2,2,2,2,2,2,2,0,3,0,7,0,0],[5,5,5,5,2,5,2,3,0,0,0,0,3,0,0,5,5,5,2,5],[0,0,1,0,2,0,2,3,0,3,0,5,5,2,0,0,1,0,2,0],[5,5,5,2,5,5,2,3,0,3,0,0,0,2,1,2,5,0,2,5],[0,1,0,2,0,1,5,5,5,5,0,5,4,5,5,5,0,0,2,0],[5,5,2,5,5,5,1,0,0,0,0,0,0,0,1,0,0,0,2,5],[0,0,2,0,0,0,5,5,5,0,0,0,5,5,5,5,5,5,2,3],[5,2,5,5,5,2,0,6,0,5,5,5,0,0,1,0,0,0,2,5],[0,2,0,0,0,2,0,1,0,0,0,0,0,2,3,3,2,0,2,0]]},{"stage":9,"strings":["CCDCCCCDCC","wzzzzzzzzw","ECCCCaMJCc","zXOzEywEzw","Cz¥DzIHwCE","wFW¥DCDEzz","cPwCRzzECD","z¥Q¥uDC¥z¥","CWWWCZWZMW"],"grid":[[0,0,0,0,0,1,0,0,0,0,0,0,0,0,0,1,0,0,0,0],[5,2,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,2],[0,2,0,0,0,0,0,0,0,0,3,0,1,0,0,7,0,0,3,2],[5,5,2,1,1,2,5,5,0,2,5,4,5,2,0,2,5,5,5,2],[0,0,5,5,2,5,0,1,5,5,0,6,0,5,5,2,0,0,0,2],[5,2,0,3,2,0,2,5,0,1,0,0,0,1,0,2,5,5,5,5],[3,2,1,3,5,2,0,0,1,5,5,5,5,5,0,2,0,0,0,1],[5,5,2,5,1,4,2,5,5,0,0,1,0,0,2,5,5,5,2,5],[0,0,2,0,2,0,2,0,0,0,2,3,2,0,2,3,1,0,2,0]]},{"stage":10,"strings":["DCCCMCFFFC","¥EwwwwwH¥¥","WECaFCaFWW","WzHzHHu¥wz","WFCCMvCWEM","z¥wHuHFy¥z","CWEMICzMWC","zz¥uCCCzz¥","CCWDaaXbJW"],"grid":[[0,1,0,0,0,0,0,0,1,0,0,0,0,3,0,3,0,3,0,0],[2,5,0,2,5,2,5,2,5,2,5,2,5,2,0,5,2,5,2,5],[2,0,0,2,0,0,3,0,0,3,0,0,3,0,0,3,2,0,2,0],[2,0,5,5,0,5,5,5,0,5,0,5,5,0,2,5,5,2,5,5],[2,0,0,3,0,0,0,0,1,0,5,1,0,0,2,0,0,2,1,0],[5,5,2,5,5,2,0,5,5,0,0,5,0,3,5,4,2,5,5,5],[0,0,2,0,0,2,1,0,0,6,0,0,5,5,1,0,2,0,0,0],[5,5,5,5,2,5,5,0,0,0,0,0,0,0,5,5,5,5,2,5],[0,0,0,0,2,0,0,1,3,0,3,0,2,1,3,1,0,7,2,0]]}],"sounds":{"spring":"O7L16DGDG","damage":"O3L64FAGB","treasure_last":"O6L16CECE","treasure":"O4L64CEFA","rock_push":"O2L64FDEC","enemy_kill":"O1L64AFGE","pause":"L64O6CDEFGABO7C","clear":"O6D8D4C8O5B8G4O6D8C1","gameover":"O4E4.E8D4.D8C8E8D8C8O3B2","title_fade":"T200V=I;O6L32BGEC","start_envelope":"S0M2500"}};
+/* Ground DATA bug fix (line 1180): printed word 40CC where the repeat
+   pattern expects 4CCC. GR array index 51 = R plane, row 9, right half
+   (pixels x=16..31, MSB first). After the listing's XOR 8000 decode
+   (DEF FNA, line 970) the word is 0xC0CC vs fixed 0xCCCC; the differing
+   bits are x=20 and x=21, which are color 0 in the printed data and
+   color 2 (red, R plane) when fixed. */
+const GR_FIX_PIXELS = [[9, 20, 2], [9, 21, 2]];
+
+/* ---- F-BASIC PLAY MML parser ----
+   Supports T/V/O/L, notes A-G with #/+/- accidentals, explicit lengths,
+   dots, R rests, S/M envelope, and the "V=I;" variable form used by
+   the title fade (line 790; the UI expands I=15..1 before playing).
+   PLAY state (tempo/octave/length/volume/envelope) persists across
+   PLAY statements in F-BASIC, so parseMML takes and returns state:
+   the title fade sets T200, the start S0M2500 (line 820) then gives
+   every later sound its envelope. A V command selects fixed volume
+   (cancels envelope), an S command selects envelope volume. */
+const MML_DEFAULT_STATE = { tempo: 120, oct: 4, len: 4, vol: 8, envShape: null, envPeriod: null };
+function parseMML(str, initState) {
+  const st = Object.assign({}, MML_DEFAULT_STATE, initState || {});
+  const NOTE = { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 };
+  const events = [];
+  let i = 0;
+  const readNum = () => {
+    let n = "";
+    while (i < str.length && str[i] >= "0" && str[i] <= "9") n += str[i++];
+    return n === "" ? null : parseInt(n, 10);
+  };
+  const readDur = () => {
+    const n = readNum();
+    let beats = 4 / (n === null ? st.len : n);
+    let add = beats / 2;
+    while (str[i] === ".") { beats += add; add /= 2; i++; }
+    return beats;
+  };
+  while (i < str.length) {
+    const ch = str[i].toUpperCase();
+    if (ch === " " || ch === ";") { i++; }
+    else if (ch === "T") { i++; const n = readNum(); if (n !== null) st.tempo = n; }
+    else if (ch === "O") { i++; const n = readNum(); if (n !== null) st.oct = n; }
+    else if (ch === "L") { i++; const n = readNum(); if (n !== null) st.len = n; }
+    else if (ch === "V") {
+      i++;
+      if (str[i] === "=") { while (i < str.length && str[i] !== ";") i++; if (str[i] === ";") i++; }
+      else { const n = readNum(); if (n !== null) { st.vol = n; st.envShape = null; } }
+    }
+    else if (ch === "S") { i++; const n = readNum(); if (n !== null) st.envShape = n; }
+    else if (ch === "M") { i++; const n = readNum(); if (n !== null) st.envPeriod = n; }
+    else if (ch === "R") {
+      i++;
+      events.push({ midi: null, beats: readDur(), vol: st.vol, envShape: st.envShape, envPeriod: st.envPeriod });
+    }
+    else if (NOTE[ch] !== undefined) {
+      i++;
+      let semi = NOTE[ch];
+      if (str[i] === "+" || str[i] === "#") { semi++; i++; }
+      else if (str[i] === "-") { semi--; i++; }
+      events.push({ midi: (st.oct + 1) * 12 + semi, beats: readDur(), vol: st.vol, envShape: st.envShape, envPeriod: st.envPeriod });
+    }
+    else i++;
+  }
+  return { events, tempo: st.tempo, state: st };
+}
+
+function createGame(storage, rng) {
+  const store = storage || { get(k) { return null; }, set(k, v) {}, del(k) {} };
+  const rand = rng || Math.random;
+  const SAVE_KEY = "caver_save";
+  const G = {
+    mode: "title",        // title | play | clear | gameover
+    S: 0, SS: 0,          // stage no. / displayed stage count (S=0: no continue yet)
+    SC: 0, HS: 0, HP: 10, TN: 0,
+    YX: 1, YY: 9, BX: -1, BY: -1, MX: -1, MY: -1,
+    grid: null,           // grid[y][x], x=0..21, y=0..10
+    phase: 0,             // 0 player, 1 mummy, 2 player, 3 bat (line 180)
+    paused: false,
+    queue: [],
+    fixBugs: false,
+    overlayRock: null,    // rock drawn over treasure at game over (line 380)
+    lastReason: null,
+  };
+  let events = [];
+  const emit = e => events.push(e);
+  const sound = name => emit({ type: "sound", name });
+  const sgn = v => (v > 0 ? 1 : v < 0 ? -1 : 0);
+  const M = (x, y) => G.grid[y][x];
+
+  function save() {
+    try { store.set(SAVE_KEY, JSON.stringify({ S: G.S, SS: G.SS, HS: G.HS })); } catch (e) {}
+  }
+  function loadSave() {
+    try {
+      const raw = store.get(SAVE_KEY);
+      if (!raw) return;
+      const d = JSON.parse(raw);
+      if (Number.isInteger(d.S) && d.S >= 0 && d.S <= 10) G.S = d.S;
+      if (Number.isInteger(d.SS) && d.SS >= 0) G.SS = d.SS;
+      if (Number.isInteger(d.HS) && d.HS >= 0) G.HS = d.HS;
+    } catch (e) {}
+  }
+  loadSave();
+
+  function addScore(n) {           // lines 120-130: HS follows SC
+    G.SC += n;
+    if (G.SC > G.HS) G.HS = G.SC;
+    save();
+  }
+
+  function loadStage(s) {          // lines 870-940
+    G.grid = [];
+    for (let y = 0; y <= 10; y++) G.grid.push(new Array(22).fill(0));
+    for (let x = 0; x <= 21; x++) { G.grid[0][x] = 5; G.grid[10][x] = 5; }
+    for (let y = 1; y <= 9; y++) { G.grid[y][0] = 5; G.grid[y][21] = 5; }
+    G.TN = 0; G.BX = -1; G.MX = -1; G.overlayRock = null;
+    const grid = CAVER_DATA.stages[s - 1].grid;
+    for (let y = 1; y <= 9; y++) for (let x = 1; x <= 20; x++) {
+      const n = grid[y - 1][x - 1];
+      if (n === 6) { G.BX = x; G.BY = y; G.grid[y][x] = 0; }
+      else if (n === 7) { G.MX = x; G.MY = y; G.grid[y][x] = 0; }
+      else { G.grid[y][x] = n; if (n === 1) G.TN++; }
+    }
+    G.YX = 1;                      // line 940; YY is NOT reset here (carry-over)
+    G.phase = 0; G.paused = false; G.queue = [];
+    G.mode = "play";
+    emit({ type: "stage", S: G.S, SS: G.SS });
+  }
+
+  function beginRun() {            // line 820
+    sound("start_envelope");       // PLAY"S0M2500" (envelope set, silent)
+    G.SC = 0; G.HP = 10; G.YY = 9;
+    save();
+    loadStage(G.S);
+  }
+  function startGame() { G.S = 1; G.SS = 1; beginRun(); }        // line 810
+  function continueGame() { if (G.S === 0) return false; beginRun(); return true; } // lines 800-820
+
+  function gameOver(reason) {      // line 650
+    if (G.mode !== "play") return;
+    G.lastReason = reason || null;
+    sound("gameover");
+    G.mode = "gameover";
+    save();                        // S/SS/HS kept for continue
+    emit({ type: "gameover", reason: G.lastReason });
+  }
+  function clearStage() {          // lines 610-630
+    sound("clear");
+    addScore(50);
+    G.S += 1; G.SS += 1;
+    if (G.S === 11) G.S = 1;       // SS keeps counting
+    G.mode = "clear";              // HP/SC/YY carry into the next stage
+    save();
+    emit({ type: "clear", S: G.S, SS: G.SS });
+  }
+  function advanceBanner() {
+    if (G.mode === "clear") { loadStage(G.S); return true; }
+    if (G.mode === "gameover") {
+      G.mode = "title";
+      sound("title");
+      emit({ type: "title" });
+      return true;
+    }
+    return false;
+  }
+
+  function damage() {              // line 300
+    sound("damage");
+    G.HP -= 3;
+    emit({ type: "damage", hp: G.HP });
+    if (G.HP <= 0) gameOver("damage");
+  }
+  function movePlayerPlain(P, Q) { // line 260 (no spring/damage check)
+    G.YX += P; G.YY += Q;
+  }
+  function movePlayer(P, Q) {      // lines 260+270+280
+    movePlayerPlain(P, Q);
+    if (M(G.YX, G.YY + 1) === 4 && G.HP < 10) {
+      sound("spring"); G.HP = 10;
+      emit({ type: "spring", hp: G.HP });
+    }
+    if ((G.MX === G.YX && G.MY === G.YY) || (G.BX === G.YX && G.BY === G.YY)) damage();
+  }
+  function getTreasure(P, Q) {     // lines 310-320, then 270
+    G.TN -= 1;
+    sound(G.TN === 0 ? "treasure_last" : "treasure");
+    G.grid[G.YY + Q][G.YX + P] = 0;
+    addScore(10);
+    emit({ type: "treasure", tn: G.TN, sc: G.SC });
+    movePlayer(P, Q);
+  }
+  function moveRock(P, Q) {        // lines 330-410 (Q=0: rocks push sideways only)
+    const above = M(G.YX + P, G.YY - 1);
+    if (above === 1 || above === 3) return;
+    if (M(G.YX + P * 2, G.YY + Q) !== 0) return;
+    if (G.BX === G.YX + P * 2 && G.BY === G.YY + Q) return;
+    sound("rock_push");
+    G.grid[G.YY + Q][G.YX + P] = 0;
+    movePlayerPlain(P, Q);         // line 350 GOSUB 260: no spring/damage check
+    let X = G.YX + P, Y = G.YY + Q;
+    G.grid[Y][X] = 3;
+    G.HP -= 1;
+    emit({ type: "rock", hp: G.HP });
+    if (G.HP <= 0) { gameOver("rock_hp"); return; }
+    for (;;) {                     // lines 370-410 fall loop
+      const N = M(X, Y + 1);
+      if (N === 4) G.grid[Y + 1][X] = 0;        // spring -> hole
+      else if (N >= 2) return;                  // ladder/rock/ground: stop
+      G.grid[Y][X] = 0; Y += 1;
+      if (M(X, Y) === 1) {                     // fell on treasure: game over,
+        G.overlayRock = [X, Y];                 // treasure itself stays (line 380)
+        gameOver("treasure_rock");
+        return;
+      }
+      G.grid[Y][X] = 3;
+      if (G.MX === X && G.MY === Y) { sound("enemy_kill"); G.MX = -1; addScore(30); emit({ type: "kill", who: "mummy", sc: G.SC }); }
+      if (G.BX === X && G.BY === Y) { sound("enemy_kill"); G.BX = -1; addScore(30); emit({ type: "kill", who: "bat", sc: G.SC }); }
+    }
+  }
+
+  function playerPhase(input) {    // lines 200-290
+    let P, Q;
+    if (M(G.YX, G.YY + 1) <= 1 && M(G.YX, G.YY) !== 2) {
+      P = 0; Q = 1;                // gravity: input ignored this phase (line 200)
+    } else {
+      if (!input) return;
+      const k = String(input).toUpperCase();
+      if (k === "G") { gameOver("giveup"); return; }
+      if (k === "P") {             // lines 420-430: play, then wait for any key
+        sound("pause");
+        G.paused = true;
+        emit({ type: "pause" });
+        return;
+      }
+      P = (k === "4" ? -1 : 0) + (k === "6" ? 1 : 0);
+      Q = (k === "8" && M(G.YX, G.YY) === 2 ? -1 : 0)
+        + (k === "2" && M(G.YX, G.YY + 1) <= 2 ? 1 : 0);
+      if (P === 0 && Q === 0) return;
+      if (G.YX + P === 21 && G.TN === 0) { clearStage(); return; }  // line 240 exit
+    }
+    const v = M(G.YX + P, G.YY + Q);   // line 250 branch
+    if (v === 0 || v === 2) movePlayer(P, Q);
+    else if (v === 1) getTreasure(P, Q);
+    else if (v === 3) moveRock(P, Q);
+    // 4 spring / 5 ground: cannot move (line 290)
+  }
+
+  function mummyPhase() {          // lines 450-520
+    if (G.MX === -1) return;
+    let U = 0, V = 0, move = false;
+    const below = M(G.MX, G.MY + 1);
+    if ((below <= 1 || below === 3) && M(G.MX, G.MY) !== 2) {
+      U = 0; V = 1; move = true;   // gravity; falls even into a rock cell
+    } else {
+      V = sgn(G.YY - G.MY);
+      if (V === 0) {
+        U = sgn(G.YX - G.MX);
+        if (U !== 0 && M(G.MX + U, G.MY) < 4) move = true;
+      } else {
+        V = (V === -1 && M(G.MX, G.MY) === 2) ? -1
+          : (V === 1 && M(G.MX, G.MY + 1) <= 3) ? 1 : 0;
+        U = 0;
+        if (V === 0) U = sgn(rand() - 0.5);      // line 490 random sidestep
+        if ((U !== 0 || V !== 0) && M(G.MX + U, G.MY + V) < 4) move = true;
+      }
+    }
+    if (move) { G.MX += U; G.MY += V; }
+    if (G.MX === G.YX && G.MY === G.YY) damage();  // line 520
+  }
+
+  function batPhase() {            // lines 540-590
+    if (G.BX === -1) return;
+    let U = sgn(G.YX - G.BX), V = sgn(G.YY - G.BY);
+    let move = false;
+    const horiz = () => {          // line 570
+      if (U !== 0 && M(G.BX + U, G.BY) < 3) { V = 0; move = true; }
+    };
+    if (rand() < 0.2) horiz();     // line 550: 20% horizontal first
+    else if (V === 0) horiz();
+    else if (M(G.BX, G.BY + V) >= 3) horiz();
+    else { U = 0; move = true; }   // vertical first (80%)
+    if (move) { G.BX += U; G.BY += V; }
+    if (G.BX === G.YX && G.BY === G.YY) damage();  // line 590
+  }
+
+  function enqueue(k) {
+    if (k === null || k === undefined) return;
+    G.queue.push(String(k).toUpperCase());
+    while (G.queue.length > 4) G.queue.shift();
+  }
+  function step(input) {           // advance one phase of line 180
+    if (input !== undefined && input !== null) enqueue(input);
+    if (G.mode !== "play") return false;
+    if (G.paused) {
+      if (G.queue.length) {        // any key resumes (line 430), phase not spent
+        G.queue.shift();
+        G.paused = false;
+        emit({ type: "resume" });
+      }
+      return true;
+    }
+    const phase = G.phase;
+    G.phase = (G.phase + 1) % 4;
+    if (phase === 0 || phase === 2) {
+      // Gravity phases do not read the key (line 200 before INKEY$),
+      // so a queued input survives a fall.
+      const falling = M(G.YX, G.YY + 1) <= 1 && M(G.YX, G.YY) !== 2;
+      const input2 = falling ? null : (G.queue.length ? G.queue.shift() : null);
+      playerPhase(input2);
+    } else if (phase === 1) mummyPhase();
+    else batPhase();
+    return true;
+  }
+  function key(k) {                // title / banner keys; play keys queue
+    const u = String(k).toUpperCase();
+    if (G.mode === "title") {
+      if (u === "S") { startGame(); return true; }
+      if (u === "C") return continueGame();
+      return false;
+    }
+    if (G.mode === "clear" || G.mode === "gameover") return advanceBanner();
+    enqueue(u);
+    return true;
+  }
+
+  return {
+    G,
+    step, enqueue, key,
+    startGame, continueGame, advanceBanner, loadStage,
+    cell: (x, y) => G.grid[y][x],
+    savedInfo: () => ({ S: G.S, SS: G.SS, HS: G.HS }),
+    setFixBugs: v => { G.fixBugs = !!v; },
+    drainEvents: () => { const e = events; events = []; return e; },
+  };
+}
+</script>
+
+<script id="game-ui">
+"use strict";
+/* ================= Audio (WebAudio, iOS unlock handling) =================
+   Original has no looping BGM: every sound is a PLAY MML string
+   (lines 270-820). Jingles (title fade / clear / game over) follow the
+   BGM toggle, the rest follow SE. PLAY state persists across sounds
+   (see parseMML): title sets T200, start sets the S0M2500 envelope.
+   iOS Safari: notes are never scheduled while the context is not
+   running; unlockAudio on pointerdown/click resumes and retries. */
+const SOUND_CATEGORY = {
+  title: "bgm", clear: "bgm", gameover: "bgm",
+  spring: "se", damage: "se", treasure: "se", treasure_last: "se",
+  rock_push: "se", enemy_kill: "se", pause: "se", start_envelope: "se",
+};
+const AudioSys = {
+  ctx: null, bgmOn: true, seOn: true, _pending: [], _active: new Set(),
+  playState: Object.assign({}, MML_DEFAULT_STATE),
+  unlock() {
+    if (!this.ctx) { try { this.ctx = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) { this.ctx = null; } }
+    if (!this.ctx) return Promise.resolve(false);
+    if (this.ctx.state === "running") { this._flush(); return Promise.resolve(true); }
+    const pr = this.ctx.resume();
+    if (pr && pr.then) return pr.then(() => { this._flush(); return this.ctx.state === "running"; }, () => false);
+    return Promise.resolve(false);
+  },
+  _flush() {
+    if (!this.ctx || this.ctx.state !== "running") return;
+    const now = Date.now();
+    const q = this._pending; this._pending = [];
+    for (const item of q) if (now - item.at < 2000) item.fn();
+  },
+  _whenRunning(fn) {
+    if (this.ctx && this.ctx.state === "running") { fn(); return; }
+    this._pending.push({ fn, at: Date.now() });
+    if (this._pending.length > 8) this._pending.shift();
+    this.unlock();
+  },
+  stopCategory(cat) {
+    for (const rec of [...this._active]) {
+      if (rec.cat !== cat) continue;
+      try { rec.osc.stop(); } catch (e) {}
+      this._active.delete(rec);
+    }
+  },
+  tone(freq, t0, dur, vol, envShape, envPeriod, cat) {
+    if (!this.ctx || this.ctx.state !== "running") return;
+    const o = this.ctx.createOscillator(), g = this.ctx.createGain();
+    o.type = "square"; o.frequency.value = freq;
+    if (envShape !== null && envShape !== undefined) {
+      // PSG envelope (S0M2500): amplitude decays over ~M/10000 s and
+      // replaces the fixed V volume.
+      const dec = Math.min(dur, Math.max(0.03, (envPeriod || 2500) / 10000));
+      g.gain.setValueAtTime(0.07, t0);
+      g.gain.exponentialRampToValueAtTime(0.001, t0 + dec);
+    } else {
+      const v = 0.06 * Math.min(vol === null || vol === undefined ? 8 : vol, 15) / 10;
+      g.gain.setValueAtTime(v, t0);
+      g.gain.setValueAtTime(v, t0 + Math.max(dur - 0.015, 0));
+      g.gain.exponentialRampToValueAtTime(0.001, t0 + dur);
+    }
+    o.connect(g); g.connect(this.ctx.destination);
+    const rec = { osc: o, cat: cat || "se" };
+    this._active.add(rec);
+    o.onended = () => this._active.delete(rec);
+    o.start(t0); o.stop(t0 + dur + 0.02);
+  },
+  /* Parse (updating persistent PLAY state) even when muted, so tempo
+     and envelope stay as the original sequence would leave them;
+     schedule only when the category toggle is on. */
+  playMML(str, audible, delaySec, cat) {
+    const p = parseMML(str, this.playState);
+    this.playState = p.state;
+    const beatSec = 60 / (p.tempo || 120);
+    let total = 0;
+    for (const ev of p.events) total += ev.beats * beatSec;
+    if (!audible || !p.events.length) return total;
+    this._whenRunning(() => {
+      if (cat === "bgm" ? !this.bgmOn : !this.seOn) return;
+      let t = this.ctx.currentTime + 0.03 + (delaySec || 0);
+      for (const ev of p.events) {
+        const d = ev.beats * beatSec;
+        if (ev.midi !== null)
+          this.tone(440 * Math.pow(2, (ev.midi - 69) / 12), t, d * 0.92, ev.vol, ev.envShape, ev.envPeriod, cat);
+        t += d;
+      }
+    });
+    return total;
+  },
+  /* Line 790: FOR I=15 TO 1: PLAY"T200V=I;O6L32BGEC": NEXT.
+     Parsing always updates the persistent PLAY state (tempo 200,
+     octave 6, length 32, volume 1, envelope cancelled by V), even
+     when BGM is OFF or the player starts/continues before the
+     arpeggio is ever heard; scheduling is the only audible part.
+     All 15 steps are queued as one unit so the pending cap cannot
+     drop steps. */
+  playTitle(audible) {
+    const notes = [];
+    let delay = 0;
+    for (let v = 15; v >= 1; v--) {
+      const p = parseMML("T200V" + v + "O6L32BGEC", this.playState);
+      this.playState = p.state;
+      const beatSec = 60 / (p.tempo || 120);
+      let t = delay;
+      for (const ev of p.events) {
+        const d = ev.beats * beatSec;
+        if (ev.midi !== null) notes.push({ ev, at: t, dur: d });
+        t += d;
+      }
+      delay = t;
+    }
+    if (!audible) return;
+    this._whenRunning(() => {
+      if (!this.bgmOn) return;
+      const t0 = this.ctx.currentTime + 0.03;
+      for (const n of notes)
+        this.tone(440 * Math.pow(2, (n.ev.midi - 69) / 12), t0 + n.at,
+                  n.dur * 0.92, n.ev.vol, n.ev.envShape, n.ev.envPeriod, "bgm");
+    });
+  },
+  applyTitleState() { this.playTitle(false); },
+  playSound(name) {
+    const audible = SOUND_CATEGORY[name] === "bgm" ? this.bgmOn : this.seOn;
+    if (name === "title") { this.playTitle(audible); return; }
+    const str = CAVER_DATA.sounds[name];
+    if (str) this.playMML(str, audible, 0, SOUND_CATEGORY[name]);
+  },
+};
+function unlockAudio() { return AudioSys.unlock(); }
+document.addEventListener("pointerdown", unlockAudio, true);
+document.addEventListener("click", unlockAudio, true);
+
+/* ================= DOM / rendering =================
+   Logical canvas 640x560. Original screen is 640x200: header labels
+   at x=32/224/384/528 (lines 830, 1540-1550), board cells 32x16 at
+   ((x-1)*32, y*16+24) for x=1..20, y=0..9 (lines 30-110, 850),
+   red tile bar at text row 23. Here the header takes 72px and each
+   cell row is 44px tall (10 rows incl. the Y=0 ground band = 440px),
+   keeping the original x coordinates and colours. */
+const cv = document.getElementById("cv");
+const ctx2 = cv.getContext("2d");
+const PALETTE = ["#000000", "#0000c8", "#c80000", "#c800c8", "#00c800", "#00c8c8", "#c8c800", "#f0f0f0"];
+const HEADER_H = 72, CELL_W = 32, CELL_H = 44;
+const store = {
+  get(k) { try { return window.localStorage.getItem(k); } catch (e) { return null; } },
+  set(k, v) { try { window.localStorage.setItem(k, v); } catch (e) {} },
+  del(k) { try { window.localStorage.removeItem(k); } catch (e) {} },
+};
+const game = createGame(store);
+window.__caverGame = game;
+window.__caverAudio = AudioSys;
+
+/* Pre-render sprites at native 32x16 (BA 32x8); drawImage scales the
+   rows to the 44px cell. Tiles are opaque (PUT@ PSET); hero/mummy/bat
+   treat colour 0 as transparent (PUT@ OR, lines 90-110). */
+function spriteCanvas(grid, transparent, fixPixels) {
+  const c = document.createElement("canvas");
+  c.width = 32; c.height = grid.length;
+  const g2 = c.getContext("2d");
+  const rows = grid.map(r => r.slice());
+  if (fixPixels) for (const [y, x, col] of fixPixels) rows[y][x] = col;
+  for (let y = 0; y < rows.length; y++) for (let x = 0; x < 32; x++) {
+    const col = rows[y][x];
+    if (transparent && col === 0) continue;
+    g2.fillStyle = PALETTE[col];
+    g2.fillRect(x, y, 1, 1);
+  }
+  return c;
+}
+const SPR = {};
+for (const key of ["TR", "LA", "RO", "GR"]) SPR[key] = spriteCanvas(CAVER_DATA.sprites[key], false);
+SPR.GR_FIX = spriteCanvas(CAVER_DATA.sprites.GR, false, GR_FIX_PIXELS);
+for (const key of ["BA", "MI", "YO"]) SPR[key] = spriteCanvas(CAVER_DATA.sprites[key], true);
+const TILE_SPRITE = { 1: "TR", 2: "LA", 3: "RO", 5: "GR" };
+window.__caverSprites = SPR;
+
+function groundSprite() { return game.G.fixBugs ? SPR.GR_FIX : SPR.GR; }
+function drawCellSprite(key, cx, cy) {   // cx 1..20, cy 0..9 board coords
+  const img = key === "GR" ? groundSprite() : SPR[key];
+  const h = key === "BA" ? CELL_H * 8 / 16 : CELL_H;
+  ctx2.imageSmoothingEnabled = false;
+  ctx2.drawImage(img, (cx - 1) * CELL_W, HEADER_H + cy * CELL_H, CELL_W, h);
+}
+function drawTile(v, cx, cy) {
+  const x = (cx - 1) * CELL_W, y = HEADER_H + cy * CELL_H;
+  if (v === 0) { ctx2.fillStyle = "#000"; ctx2.fillRect(x, y, CELL_W, CELL_H); return; }
+  if (v === 4) {                          // spring: ground + cyan top (line 70)
+    drawCellSprite("GR", cx, cy);
+    ctx2.fillStyle = PALETTE[5];
+    ctx2.fillRect(x, y, CELL_W, Math.round(CELL_H * 4 / 16));
+    return;
+  }
+  drawCellSprite(TILE_SPRITE[v], cx, cy);
+}
+
+/* ================= FM-7 bitmap font (SYMBOL glyphs) =================
+   8x8 glyphs drawn pixel by pixel, replacing generic monospace.
+   Glyph shapes were read from the original material itself: the
+   article photographs (p.107: logo CAVER at SYMBOL 8,2, labels at
+   1,1, HIT [S] KEY! at 2,1, header at 2,1, GAME OVER at 4,2) and
+   the printed listing (p.108, whose type is the FM-7 character
+   shapes; e.g. digit 0 is a narrow oval, letter O a wide oval).
+   No prior bemaga work had a bitmap font (mr-popo-2 / bomb-runner /
+   floppy / abc-potato all used canvas text), so nothing was reused.
+   SYMBOL magnification in the original: glyph pixel = (xmag, ymag)
+   screen dots, character cell = 8*xmag dots wide. The double draws
+   (lines 670/700/770/830) offset the second copy by exactly one
+   glyph pixel (4/8/2/2 dots at xmag 4/8/2/2), thickening strokes.
+   Here sx/sy are the glyph-pixel size in the 640x560 layout. */
+const FM7_FONT = {
+  " ": ["........","........","........","........","........","........","........","........"],
+  "A": [".#####..","#.....#.","#.....#.","#######.","#.....#.","#.....#.","#.....#.","........"],
+  "B": ["######..","#.....#.","#.....#.","######..","#.....#.","#.....#.","######..","........"],
+  "C": [".#####..","#.....#.","#.......","#.......","#.......","#.....#.",".#####..","........"],
+  "D": ["#####...","#....#..","#.....#.","#.....#.","#.....#.","#....#..","#####...","........"],
+  "E": ["#######.","#.......","#.......","#####...","#.......","#.......","#######.","........"],
+  "F": ["#######.","#.......","#.......","#####...","#.......","#.......","#.......","........"],
+  "G": [".#####..","#.....#.","#.......","#...###.","#.....#.","#.....#.",".#####..","........"],
+  "H": ["#.....#.","#.....#.","#.....#.","#######.","#.....#.","#.....#.","#.....#.","........"],
+  "I": [".#####..","...#....","...#....","...#....","...#....","...#....",".#####..","........"],
+  "J": ["..#####.",".....#..",".....#..",".....#..",".....#..","#....#..",".####...","........"],
+  "K": ["#.....#.","#....#..","#...#...","####....","#...#...","#....#..","#.....#.","........"],
+  "L": ["#.......","#.......","#.......","#.......","#.......","#.......","#######.","........"],
+  "M": ["#.....#.","##...##.","#.#.#.#.","#..#..#.","#.....#.","#.....#.","#.....#.","........"],
+  "N": ["#.....#.","##....#.","#.#...#.","#..#..#.","#...#.#.","#....##.","#.....#.","........"],
+  "O": [".#####..","#.....#.","#.....#.","#.....#.","#.....#.","#.....#.",".#####..","........"],
+  "P": ["######..","#.....#.","#.....#.","######..","#.......","#.......","#.......","........"],
+  "Q": [".#####..","#.....#.","#.....#.","#.....#.","#..#..#.","#...#.#.",".####.#.","........"],
+  "R": ["######..","#.....#.","#.....#.","######..","#.#.....","#..#....","#...#...","........"],
+  "S": [".######.","#.......","#.......",".#####..","......#.","......#.","######..","........"],
+  "T": ["#######.","...#....","...#....","...#....","...#....","...#....","...#....","........"],
+  "U": ["#.....#.","#.....#.","#.....#.","#.....#.","#.....#.","#.....#.",".#####..","........"],
+  "V": ["#.....#.","#.....#.","#.....#.","#.....#.",".#...#..","..#.#...","...#....","........"],
+  "W": ["#.....#.","#.....#.","#.....#.","#..#..#.","#.#.#.#.","##...##.","#.....#.","........"],
+  "X": ["#.....#.",".#...#..","..#.#...","...#....","..#.#...",".#...#..","#.....#.","........"],
+  "Y": ["#.....#.","#.....#.",".#...#..","..#.#...","...#....","...#....","...#....","........"],
+  "Z": ["#######.","......#.",".....#..","....#...","...#....","..#.....","#######.","........"],
+  "0": [".####...","#....#..","#....#..","#....#..","#....#..","#....#..",".####...","........"],
+  "1": ["...#....","..##....",".#.#....","...#....","...#....","...#....",".#####..","........"],
+  "2": [".#####..","#.....#.","......#.","....##..","...#....","..#.....","#######.","........"],
+  "3": [".#####..","#.....#.","......#.","...###..","......#.","#.....#.",".#####..","........"],
+  "4": ["....#...","...##...","..#.#...",".#..#...","#######.","....#...","....#...","........"],
+  "5": ["#######.","#.......","#.......","######..","......#.","#.....#.",".#####..","........"],
+  "6": [".#####..","#.......","#.......","######..","#.....#.","#.....#.",".#####..","........"],
+  "7": ["#######.","......#.",".....#..","....#...","...#....","...#....","...#....","........"],
+  "8": [".#####..","#.....#.","#.....#.",".#####..","#.....#.","#.....#.",".#####..","........"],
+  "9": [".#####..","#.....#.","#.....#.",".######.","......#.","......#.",".#####..","........"],
+  "-": ["........","........","........",".#####..","........","........","........","........"],
+  "[": [".####...",".#......",".#......",".#......",".#......",".#......",".####...","........"],
+  "]": ["...####.","......#.","......#.","......#.","......#.","......#.","...####.","........"],
+  "!": ["...#....","...#....","...#....","...#....","...#....","........","...#....","........"],
+  ":": ["........","...#....","...#....","........","...#....","...#....","........","........"],
+  "ミ": [".######.","#.......","..#####.","#.......",".######.","........","........","........"],
+  "イ": ["....#...","...##...","..#.#...",".#..#...","#...#...","....#...","....#...","........"],
+  "ラ": [".######.","......#.",".....#..","....#...","...#....","..######","........","........"],
+  "コ": [".######.",".#......",".#......",".#......",".#......",".######.","........","........"],
+  "ウ": ["...#....",".######.","...#....",".#####..",".#...#..",".#...#..",".#####..","........"],
+  "モ": [".######.","...#....",".######.","...#....","...#....",".######.","........","........"],
+  "リ": [".#...#..",".#...#..",".#...#..",".#...#..",".#...#..",".#....#.",".....#..","........"]
+};
+/* CHR$(254) is the halftone graphic character: an 8x8 checkerboard.
+   In the p.107 photographs the tile bars (lines 780/850) show
+   exactly this fine dither, not a solid bar.
+   LINE tile coordinates are character cells (16x8 dots at
+   WIDTH 40,25): title bar (6,21)-(33,21) = x96..543, y168..175;
+   game bar (0,23)-(49,23) = x0..799 clipped to 640, y184..191,
+   just below the board (which ends at y183). */
+const CHR254_TILE = [
+  "10101010","01010101","10101010","01010101",
+  "10101010","01010101","10101010","01010101"
+];
+/* Logo italic bands (lines 700-720): SYMBOL 8,2 drawn at x160 and
+   x168, then 4-dot-high bands (2 glyph rows each) are moved to
+   x168/164/160/156, i.e. shifts +8/+4/0/-4 from the first draw. */
+const LOGO_BAND_SHIFTS = [8, 4, 0, -4];
+function drawSymbol(str, x, y, sx, sy, color, doubleDraw) {
+  ctx2.fillStyle = color;
+  const passes = doubleDraw ? [0, sx] : [0];
+  for (const off of passes)
+    for (let ci = 0; ci < str.length; ci++) {
+      const glyph = FM7_FONT[str[ci]] || FM7_FONT[" "];
+      for (let r = 0; r < 8; r++)
+        for (let c = 0; c < 8; c++)
+          if (glyph[r][c] === "#")
+            ctx2.fillRect(x + off + ci * 8 * sx + c * sx, y + r * sy, sx, sy);
+    }
+}
+function symbolWidth(str, sx) { return str.length * 8 * sx; }
+function drawLogo() {
+  // lines 700-720, colour 2, at original x; y/sy scaled for 560px
+  const str = "CAVER", sx = 8, sy = 9, y0 = 18;
+  ctx2.fillStyle = PALETTE[2];
+  for (let ci = 0; ci < str.length; ci++) {
+    const glyph = FM7_FONT[str[ci]];
+    for (let r = 0; r < 8; r++) {
+      const shift = LOGO_BAND_SHIFTS[Math.floor(r / 2)];
+      for (const off of [0, sx])
+        for (let c = 0; c < 8; c++)
+          if (glyph[r][c] === "#")
+            ctx2.fillRect(160 + shift + off + ci * 8 * sx + c * sx, y0 + r * sy, sx, sy);
+    }
+  }
+}
+function redTileBar(x, y, w, h) {         // CHR$(254) halftone, colour 2
+  const px = 3, py = h / 8;
+  ctx2.fillStyle = PALETTE[2];
+  for (let ty = 0; ty < 8; ty++)
+    for (let tx = 0; tx * px < w; tx++)
+      if (CHR254_TILE[ty][tx % 8] === "1")
+        ctx2.fillRect(x + tx * px, y + ty * py, Math.min(px, w - tx * px), py);
+}
+window.__caverFont = { glyphs: FM7_FONT, tile: CHR254_TILE,
+                       logoBandShifts: LOGO_BAND_SHIFTS, drawSymbol, drawLogo, redTileBar };
+function drawHeader() {                   // lines 120-160, 830, 1540-1550
+  const G = game.G;
+  // SYMBOL 2,1 double-drawn (line 830); numbers are PRINT USING
+  // in 16-dot cells, right-aligned to the same right edges.
+  drawSymbol("HI-SCORE", 32, 4, 2, 3, PALETTE[2], true);
+  drawSymbol("SCORE", 224, 4, 2, 3, PALETTE[6], true);
+  drawSymbol("HP", 384, 4, 2, 3, PALETTE[5], true);
+  drawSymbol("STAGE", 528, 4, 2, 3, PALETTE[4], true);
+  const num = (v, right) => drawSymbol(String(v), right - symbolWidth(String(v), 2), 30, 2, 3, PALETTE[7], false);
+  num(G.HS, 160);   // LOCATE 6,1 ####
+  num(G.SC, 304);   // LOCATE 15,1 ####
+  num(G.SS, 608);   // LOCATE 36,1 ##
+  for (let i = 0; i <= 9; i++) {                          // HP bar, lines 150-160
+    ctx2.fillStyle = PALETTE[i < G.HP ? 4 : 2];
+    ctx2.fillRect(384 + 8 * i, 34, 6, 18);
+  }
+}
+function drawBoard() {
+  const G = game.G;
+  ctx2.fillStyle = "#000"; ctx2.fillRect(0, 0, 640, 560);
+  drawHeader();
+  for (let cx = 1; cx <= 20; cx++) drawTile(5, cx, 0);    // Y=0 ground band (line 850)
+  if (G.grid) {
+    for (let cy = 1; cy <= 9; cy++) for (let cx = 1; cx <= 20; cx++)
+      drawTile(G.grid[cy][cx], cx, cy);
+    if (G.overlayRock) drawCellSprite("RO", G.overlayRock[0], G.overlayRock[1]);
+    if (G.BX !== -1) drawCellSprite("BA", G.BX, G.BY);
+    if (G.MX !== -1) drawCellSprite("MI", G.MX, G.MY);
+    drawCellSprite("YO", G.YX, G.YY);
+  }
+  redTileBar(0, HEADER_H + 10 * CELL_H + 6, 640, 22);     // line 850
+  if (G.mode === "clear" || G.mode === "gameover") {      // lines 660-670
+    const clear = G.mode === "clear";
+    // Band LINE(154+C*6,94)-(485-C*6,113); text SYMBOL(176,97)
+    // 4,2 double-drawn, colour 0. x kept, y/height scaled.
+    const bx = clear ? 190 : 160, bw = clear ? 260 : 320, by = HEADER_H + 4 * CELL_H;
+    ctx2.fillStyle = PALETTE[clear ? 6 : 1];
+    ctx2.fillRect(bx, by, bw, 56);
+    drawSymbol(clear ? " CLEAR !" : "GAME OVER", 176, by + 12, 4, 4, "#000", true);
+  }
+  if (G.paused)
+    drawSymbol("PAUSE", 280, HEADER_H + 4 * CELL_H + 70, 2, 4, PALETTE[7], true);
+}
+function drawTitle() {                    // lines 690-780
+  const G = game.G;
+  ctx2.fillStyle = "#000"; ctx2.fillRect(0, 0, 640, 560);
+  drawLogo();   // SYMBOL 8,2 double draw + band italic, lines 700-720
+  // Ground bands Y=3,5,7 X=4..17 and character introductions
+  // (lines 730-760, labels 1540-1550), cell rows scaled to 44px.
+  const rowY = r => 140 + (r - 3) * CELL_H;
+  const cellAt = (key, cx, r) => {
+    const img = key === "GR" ? groundSprite() : SPR[key];
+    const h = key === "BA" ? CELL_H * 8 / 16 : CELL_H;
+    ctx2.imageSmoothingEnabled = false;
+    ctx2.drawImage(img, (cx - 1) * CELL_W, rowY(r), CELL_W, h);
+  };
+  for (const r of [3, 5, 7]) for (let cx = 4; cx <= 17; cx++) cellAt("GR", cx, r);
+  cellAt("YO", 4, 4); cellAt("MI", 8, 4); cellAt("BA", 13, 4);
+  cellAt("RO", 4, 6); cellAt("TR", 8, 6); cellAt("LA", 13, 6); cellAt("LA", 13, 5);
+  const labels = [["YOU", 160, 4], ["ミイラ", 288, 4], ["コウモリ", 448, 4],
+                  ["ROCK", 160, 6], ["TREASURE", 288, 6], ["LADDER", 448, 6]];
+  // Labels SYMBOL 1,1 colour 7 (line 760), scaled x2/x3 here.
+  for (const [s, x, r] of labels) drawSymbol(s, x, rowY(r) + 10, 2, 3, PALETTE[7], false);
+  // HIT [S] KEY! SYMBOL(224,156) 2,1 double-drawn colour 6 (770)
+  drawSymbol("HIT [S] KEY!", 224, 392, 2, 4, PALETTE[6], true);
+  if (G.S !== 0) {
+    const hint = "HIT [C] KEY! STAGE " + G.SS;
+    drawSymbol(hint, (640 - symbolWidth(hint, 2)) / 2, 434, 2, 3, PALETTE[5], true);
+  }
+  redTileBar(96, 472, 448, 24);                               // line 780: cells 6..33
+}
+function render() {
+  if (game.G.mode === "title") drawTitle();
+  else drawBoard();
+}
+
+/* ================= UI wiring ================= */
+const $ = id => document.getElementById(id);
+let titleMusicPlayed = false;
+let titleStateApplied = false;
+/* The original always runs the line-790 title PLAY before waiting
+   for a key, so its MML state (T200 O6 L32 V1) must be in place
+   even if BGM is OFF or Start/Continue is pressed before the
+   arpeggio is heard. Applying state is silent; hearing it is not. */
+function ensureTitleState() {
+  if (!titleStateApplied) { AudioSys.applyTitleState(); titleStateApplied = true; }
+}
+ensureTitleState();
+let bannerTimer = null;
+function maybeTitleMusic() {
+  ensureTitleState();
+  if (game.G.mode === "title" && !titleMusicPlayed && AudioSys.bgmOn) {
+    titleMusicPlayed = true;
+    AudioSys.playSound("title");
+  }
+}
+function updateButtons() {
+  const G = game.G;
+  const onTitle = G.mode === "title";
+  $("startBtn").style.display = onTitle ? "" : "none";
+  $("continueBtn").style.display = onTitle ? "" : "none";
+  $("continueBtn").disabled = G.S === 0;
+  const save = $("saveBtn");
+  save.style.display = onTitle && G.S !== 0 ? "" : "none";
+  save.textContent = "つづきから (STAGE " + G.SS + ")";
+  $("giveupBtn").disabled = G.mode !== "play";
+  $("pauseBtn").disabled = G.mode !== "play";
+}
+function handleEvents() {
+  for (const e of game.drainEvents()) {
+    if (e.type === "sound") {
+      if (e.name === "title") {
+        titleMusicPlayed = false;
+        titleStateApplied = false;
+        ensureTitleState();
+        if (AudioSys.ctx && AudioSys.ctx.state === "running") maybeTitleMusic();
+      } else AudioSys.playSound(e.name);
+    } else if (e.type === "clear" || e.type === "gameover") {
+      // Original waits on the banner (line 670 loop); here ~1.2 s,
+      // or any key / tap advances sooner.
+      if (bannerTimer !== null) clearTimeout(bannerTimer);
+      bannerTimer = setTimeout(() => {
+        bannerTimer = null;
+        if (game.G.mode === "clear" || game.G.mode === "gameover") {
+          game.advanceBanner();
+          handleEvents(); updateButtons(); render();
+        }
+      }, 1200);
+    }
+  }
+}
+function afterAction() { handleEvents(); updateButtons(); render(); }
+
+const PHASE_MS = 140;
+setInterval(() => {
+  if (game.G.mode === "play") game.step();
+  afterAction();
+}, PHASE_MS);
+
+function pressKey(k) {
+  unlockAudio();
+  if (game.G.mode === "title") ensureTitleState();
+  game.key(k);
+  afterAction();
+}
+const KEYMAP = {
+  "2": "2", "4": "4", "6": "6", "8": "8",
+  ArrowDown: "2", ArrowLeft: "4", ArrowRight: "6", ArrowUp: "8",
+  w: "8", W: "8", a: "4", A: "4", d: "6", D: "6",
+  // S is both WASD-down and the title start key: mode decides.
+  g: "G", G: "G", p: "P", P: "P", c: "C", C: "C",
+};
+document.addEventListener("keydown", e => {
+  if (e.target && (e.target.tagName === "INPUT" && e.target.type !== "checkbox")) return;
+  let k = KEYMAP[e.key];
+  if (e.key === "s" || e.key === "S") k = game.G.mode === "play" ? "2" : "S";
+  if (k) { e.preventDefault(); pressKey(k); }
+  else if (game.G.mode === "clear" || game.G.mode === "gameover" || game.G.paused) {
+    pressKey(" ");   // any key advances the banner / resumes pause
+  }
+});
+cv.addEventListener("click", () => {
+  unlockAudio().then(() => maybeTitleMusic());
+  if (game.G.mode === "clear" || game.G.mode === "gameover") pressKey(" ");
+  else if (game.G.paused) pressKey(" ");
+  else maybeTitleMusic();
+});
+document.addEventListener("pointerdown", e => {
+  // First tap on the title screen (outside the start buttons) plays
+  // the title arpeggio, which the original plays before waiting.
+  if (game.G.mode === "title" && !titleMusicPlayed &&
+      !["startBtn", "continueBtn", "saveBtn"].includes(e.target && e.target.id))
+    unlockAudio().then(() => maybeTitleMusic());
+}, true);
+
+/* D-pad: pointerdown enqueues and repeats while held; the trailing
+   click is ignored so one tap is one input. Plain click (keyboard /
+   assistive) still works. */
+function bindPad(id, k) {
+  const btn = $(id);
+  let repeat = null, lastPointer = 0;
+  const stop = () => { if (repeat !== null) { clearInterval(repeat); repeat = null; } };
+  btn.addEventListener("pointerdown", e => {
+    e.preventDefault();
+    lastPointer = Date.now();
+    pressKey(k);
+    stop();
+    repeat = setInterval(() => pressKey(k), 160);
+  });
+  for (const ev of ["pointerup", "pointerleave", "pointercancel"]) btn.addEventListener(ev, stop);
+  btn.addEventListener("click", () => { if (Date.now() - lastPointer > 500) pressKey(k); });
+}
+bindPad("btnUp", "8");
+bindPad("btnLeft", "4");
+bindPad("btnRight", "6");
+bindPad("btnDown", "2");
+$("startBtn").addEventListener("click", () => pressKey("S"));
+$("continueBtn").addEventListener("click", () => pressKey("C"));
+$("saveBtn").addEventListener("click", () => pressKey("C"));
+$("giveupBtn").addEventListener("click", () => pressKey("G"));
+$("pauseBtn").addEventListener("click", () => pressKey("P"));
+$("bgmTgl").addEventListener("change", e => {
+  AudioSys.bgmOn = e.target.checked;
+  if (!AudioSys.bgmOn) AudioSys.stopCategory("bgm");
+  else { unlockAudio().then(() => maybeTitleMusic()); }
+});
+$("seTgl").addEventListener("change", e => {
+  AudioSys.seOn = e.target.checked;
+  if (!AudioSys.seOn) AudioSys.stopCategory("se");
+});
+$("fixTgl").addEventListener("change", e => { game.setFixBugs(e.target.checked); render(); });
+
+updateButtons();
+render();
+</script>
+</body>
+</html>
